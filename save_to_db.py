@@ -1,61 +1,45 @@
+"""Store the top Uniswap v3 pools in Postgres. Runs only as a script."""
+
+from __future__ import annotations
+
+import os
+
 import psycopg2
-import requests
 
-# The Graph API endpoint for Uniswap v3
-url = "https://api.thegraph.com/subgraphs/name/uniswap/uniswap-v3"
+from strategy.graph import top_pools
 
-query = """
-{
-  pools(first: 5, orderBy: volumeUSD, orderDirection: desc) {
-    id
-    token0 {
-      symbol
-    }
-    token1 {
-      symbol
-    }
-    feeTier
-    liquidity
-    volumeUSD
-  }
-}
-"""
 
-# Fetch data from The Graph API
-response = requests.post(url, json={'query': query})
-data = response.json()
-pools = data.get("data", {}).get("pools", [])
+def main() -> None:
+    pools = top_pools()
+    with psycopg2.connect(
+        host=os.environ.get("PGHOST", "localhost"),
+        port=os.environ.get("PGPORT", "5432"),
+        dbname=os.environ["PGDATABASE"],
+        user=os.environ["PGUSER"],
+        password=os.environ["PGPASSWORD"],
+    ) as conn:
+        with conn.cursor() as cur:
+            for pool in pools:
+                cur.execute(
+                    """
+                    INSERT INTO pools (id, token0, token1, feeTier, liquidity, volumeUSD)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE
+                    SET liquidity = EXCLUDED.liquidity,
+                        volumeUSD = EXCLUDED.volumeUSD
+                    """,
+                    (
+                        pool["id"],
+                        pool["token0"]["symbol"],
+                        pool["token1"]["symbol"],
+                        pool["feeTier"],
+                        pool["liquidity"],
+                        pool["volumeUSD"],
+                    ),
+                )
+        conn.commit()
+    print(f"upserted {len(pools)} pools")
 
-# Connect to PostgreSQL
-conn = psycopg2.connect(
-    dbname="uniswap_data",
-    user="postgres",
-    password="your_password",
-    host="localhost",
-    port="5432"
-)
-cur = conn.cursor()
 
-# Insert data into PostgreSQL
-for pool in pools:
-    cur.execute("""
-        INSERT INTO pools (id, token0, token1, feeTier, liquidity, volumeUSD)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT (id) DO UPDATE 
-        SET liquidity = EXCLUDED.liquidity, volumeUSD = EXCLUDED.volumeUSD;
-    """, (
-        pool["id"],
-        pool["token0"]["symbol"],
-        pool["token1"]["symbol"],
-        pool["feeTier"],
-        pool["liquidity"],
-        pool["volumeUSD"]
-    ))
-
-# Commit and close connection
-conn.commit()
-cur.close()
-conn.close()
-
-print("Data successfully saved to PostgreSQL!")
-
+if __name__ == "__main__":
+    main()
